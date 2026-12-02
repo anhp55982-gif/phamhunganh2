@@ -2608,6 +2608,11 @@
         };
 
         function moc(khoang) {
+            // "thang:2026-11" = một tháng cụ thể trong quá khứ
+            if(String(khoang).startsWith('thang:')) {
+                const [nam, thg] = khoang.slice(6).split('-').map(Number);
+                return new Date(nam, thg - 1, 1, 0, 0, 0, 0).getTime();
+            }
             const d = new Date();
             if(khoang === 'tuan') {
                 const thu = (d.getDay() + 6) % 7;            // thứ Hai là đầu tuần
@@ -2617,6 +2622,23 @@
             } else return 0;
             d.setHours(0, 0, 0, 0);
             return d.getTime();
+        }
+
+        // Giới hạn trên: chỉ tháng cũ mới cần, các mốc khác chạy tới hiện tại
+        function mocCuoi(khoang) {
+            if(String(khoang).startsWith('thang:')) {
+                const [nam, thg] = khoang.slice(6).split('-').map(Number);
+                return new Date(nam, thg, 1, 0, 0, 0, 0).getTime() - 1;
+            }
+            return Infinity;
+        }
+
+        function tenKhoangThoiGian(khoang) {
+            if(String(khoang).startsWith('thang:')) {
+                const [nam, thg] = khoang.slice(6).split('-');
+                return `tháng ${Number(thg)}/${nam}`;
+            }
+            return { tuan:'tuần này', thang:'tháng này', tatca:'từ đầu đến giờ' }[khoang] || '';
         }
 
         // Cài đặt giấy khen lưu TRÊN FIREBASE để đổi máy vẫn còn
@@ -2691,6 +2713,7 @@
                 const snap = await get(ref(db, 'diemcong'));
                 dbDiemCong = snap.exists() ? snap.val() : {};
             } catch(e) { dbDiemCong = {}; }
+            themThangCoDuLieu();
             veBangThiDua();
 
             // Đang mở bảng cộng điểm thì dựng lại theo lớp mới, tránh hiện nhầm lớp cũ
@@ -2699,12 +2722,13 @@
         };
 
         // Gom điểm cộng của từng em trong khoảng thời gian
-        function gomDiemCong(lop, tuMoc) {
+        function gomDiemCong(lop, tuMoc, denMoc) {
+            const het = (denMoc === undefined) ? Infinity : denMoc;
             const hs = dsHocSinhLop(lop);
             return hs.map(x => {
                 const cac = Object.entries(dbDiemCong[x.u] || {})
                     .map(([id, v]) => ({ id, ...v }))
-                    .filter(v => !tuMoc || (v.ngay || 0) >= tuMoc)
+                    .filter(v => (!tuMoc || (v.ngay || 0) >= tuMoc) && (v.ngay || 0) <= het)
                     .sort((a,b) => (b.ngay||0) - (a.ngay||0));
                 const tong = cac.reduce((t,v) => t + (parseFloat(v.diem)||0), 0);
                 const soTru = cac.filter(v => (parseFloat(v.diem)||0) < 0).length;
@@ -2729,20 +2753,89 @@
             return ds;
         }
 
+        // Liệt kê các tháng đã có điểm, để thầy xem lại hoặc in giấy khen tháng cũ
+        function themThangCoDuLieu() {
+            const sel = document.getElementById("tdKhoang");
+            if(!sel) return;
+            const giu = sel.value;
+
+            const cacThang = new Set();
+            const hn = new Date();
+            const thangNay = `${hn.getFullYear()}-${String(hn.getMonth()+1).padStart(2,'0')}`;
+            Object.values(dbDiemCong || {}).forEach(cuaHS => {
+                Object.values(cuaHS || {}).forEach(v => {
+                    if(!v.ngay) return;
+                    const d = new Date(v.ngay);
+                    const ma = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;
+                    if(ma !== thangNay) cacThang.add(ma);      // tháng này đã có mục riêng
+                });
+            });
+
+            sel.innerHTML = `<option value="tuan">Tuần này</option>
+                <option value="thang">Tháng này</option>
+                <option value="tatca">Từ đầu đến giờ</option>`;
+            [...cacThang].sort().reverse().forEach(ma => {
+                const [nam, thg] = ma.split('-');
+                sel.insertAdjacentHTML('beforeend',
+                    `<option value="thang:${ma}">Tháng ${Number(thg)}/${nam}</option>`);
+            });
+
+            // Giữ lựa chọn cũ nếu còn, không thì về "Tháng này"
+            sel.value = [...sel.options].some(o => o.value === giu) ? giu : 'thang';
+        }
+
+        window.doiKhoangXem = (ma) => {
+            const sel = document.getElementById("tdKhoang");
+            if(!sel) return;
+            if(![...sel.options].some(o => o.value === ma)) {
+                const [nam, thg] = ma.slice(6).split('-');
+                sel.insertAdjacentHTML('beforeend', `<option value="${ma}">Tháng ${Number(thg)}/${nam}</option>`);
+            }
+            sel.value = ma;
+            veBangThiDua();
+        };
+
         window.veBangThiDua = () => {
             const lop = document.getElementById("tdLopXem").value;
             const khoang = document.getElementById("tdKhoang").value;
             const khung = document.getElementById("tdBangXep");
             if(!lop) { khung.innerHTML = `<div style="padding:26px; text-align:center; color:#64748b; background:#f8fafc; border-radius:12px;">Chưa có lớp nào.</div>`; return; }
 
-            const ds = gomDiemCong(lop, moc(khoang));
+            const ds = gomDiemCong(lop, moc(khoang), mocCuoi(khoang));
             const coDiem = ds.filter(x => x.cac.length > 0);   // có ghi nhận là vào bảng, kể cả bị trừ
-            const tenKhoang = { tuan:'tuần này', thang:'tháng này', tatca:'từ đầu đến giờ' }[khoang];
+            const tenKhoang = tenKhoangThoiGian(khoang);
 
             if(coDiem.length === 0) {
-                khung.innerHTML = `<div style="padding:26px; text-align:center; color:#64748b; background:#f8fafc; border-radius:12px;">
-                    Chưa em nào có ghi nhận ${tenKhoang}.<br>
-                    <span style="font-size:14px;">Điểm cộng tự ghi khi em nộp bài về nhà đúng hạn.</span></div>`;
+                // Trống không có nghĩa là mất: đếm xem cả năm có bao nhiêu để báo cho thầy
+                const toanBo = gomDiemCong(lop, 0, Infinity).filter(x => x.cac.length > 0);
+                const tongLan = toanBo.reduce((t, x) => t + x.cac.length, 0);
+
+                let h = `<div style="padding:26px; text-align:center; color:#64748b; background:#f8fafc; border-radius:12px;">
+                    Chưa em nào có ghi nhận <b>${tenKhoang}</b>.`;
+
+                if(tongLan > 0) {
+                    // Tìm tháng gần nhất còn dữ liệu để thầy bấm một cái là thấy
+                    let mocMoiNhat = 0;
+                    toanBo.forEach(x => x.cac.forEach(v => { if((v.ngay||0) > mocMoiNhat) mocMoiNhat = v.ngay; }));
+                    const dGan = new Date(mocMoiNhat);
+                    const maThang = `thang:${dGan.getFullYear()}-${String(dGan.getMonth()+1).padStart(2,'0')}`;
+
+                    h += `<div style="margin-top:14px; background:#fffbeb; border:2px solid #fde68a; border-radius:12px; padding:14px; color:#92400e;">
+                        <b>✅ Dữ liệu vẫn còn nguyên — không mất gì cả.</b>
+                        <div style="font-size:14px; margin-top:6px;">
+                            Lớp ${lop} có <b>${tongLan} lần ghi nhận</b> của ${toanBo.length} em, nhưng ở khoảng thời gian khác.
+                            Gần nhất là <b>${dGan.toLocaleDateString('vi-VN')}</b>.
+                        </div>
+                        <div style="margin-top:12px; display:flex; gap:9px; justify-content:center; flex-wrap:wrap;">
+                            <button onclick="doiKhoangXem('${maThang}')" style="padding:10px 16px; margin:0; border:none; border-radius:9px; background:#d97706; color:white; cursor:pointer; font-weight:bold; font-size:14px;">
+                                📅 Xem tháng ${dGan.getMonth()+1}/${dGan.getFullYear()}</button>
+                            <button onclick="doiKhoangXem('tatca')" style="padding:10px 16px; margin:0; border:1px solid #d97706; border-radius:9px; background:white; color:#b45309; cursor:pointer; font-weight:bold; font-size:14px;">
+                                Xem tất cả</button>
+                        </div></div>`;
+                } else {
+                    h += `<br><span style="font-size:14px;">Điểm cộng tự ghi khi em nộp bài về nhà đúng hạn.</span>`;
+                }
+                khung.innerHTML = h + `</div>`;
                 document.getElementById("tdLichSu").innerHTML = "";
                 return;
             }
@@ -2782,9 +2875,10 @@
         window.xemLichSuCong = (u) => {
             const acc = dbTaiKhoan[u];
             const khoang = document.getElementById("tdKhoang").value;
+            const tu = moc(khoang), den = mocCuoi(khoang);
             const cac = Object.entries(dbDiemCong[u] || {})
                 .map(([id, v]) => ({ id, ...v }))
-                .filter(v => !moc(khoang) || (v.ngay||0) >= moc(khoang))
+                .filter(v => (!tu || (v.ngay||0) >= tu) && (v.ngay||0) <= den)
                 .sort((a,b) => (b.ngay||0) - (a.ngay||0));
 
             let h = `<div style="background:white; border:2px solid #fde68a; border-radius:14px; padding:16px; margin-bottom:16px;">
@@ -3009,7 +3103,7 @@
         window.inGiayKhen = () => {
             const lop = document.getElementById("tdLopXem").value;
             const khoang = document.getElementById("tdKhoang").value;
-            const ds = gomDiemCong(lop, moc(khoang)).filter(x => x.tong > 0);
+            const ds = gomDiemCong(lop, moc(khoang), mocCuoi(khoang)).filter(x => x.tong > 0);
             if(ds.length === 0) return alert("Chưa em nào có điểm cộng dương trong khoảng này.");
 
             ganThuHang(ds);
@@ -3027,7 +3121,9 @@
             const thang = d.getMonth() + 1;
             const ngayThang = `Ngày ${d.getDate()} tháng ${thang} năm ${d.getFullYear()}`;
             const namHoc = (document.getElementById("tdNamHoc").value || "").trim() || namHocMacDinh(d);
-            const dotThi = { tuan:'tuần', thang:`tháng ${thang}`, tatca:'học kì' }[khoang];
+            const dotThi = (String(khoang).startsWith('thang:')
+                ? `tháng ${Number(khoang.slice(6).split('-')[1])}`
+                : { tuan:'tuần', thang:`tháng ${thang}`, tatca:'học kì' }[khoang]);
             const tenGiai = { 1:'GIẢI NHẤT', 2:'GIẢI NHÌ', 3:'GIẢI BA' };
 
             // Mỗi hạng một bộ màu rực rỡ riêng
@@ -3245,10 +3341,12 @@
         window.moVinhDanh = () => {
             const lop = document.getElementById("tdLopXem").value;
             const khoang = document.getElementById("tdKhoang").value;
-            const ds = gomDiemCong(lop, moc(khoang)).filter(x => x.tong > 0);
+            const ds = gomDiemCong(lop, moc(khoang), mocCuoi(khoang)).filter(x => x.tong > 0);
             if(ds.length === 0) return alert("Chưa em nào có điểm cộng dương trong khoảng này.");
 
-            const tenKhoang = { tuan:'TUẦN NÀY', thang:'THÁNG ' + (new Date().getMonth()+1), tatca:'TỪ ĐẦU NĂM' }[khoang];
+            const tenKhoang = (String(khoang).startsWith('thang:')
+                ? 'THÁNG ' + Number(khoang.slice(6).split('-')[1])
+                : { tuan:'TUẦN NÀY', thang:'THÁNG ' + (new Date().getMonth()+1), tatca:'TỪ ĐẦU NĂM' }[khoang]);
             ganThuHang(ds);
             const top = ds.filter(x => x.hang <= 3);   // đồng hạng thì vinh danh hết, không cắt
             const huy = { 1:'🥇', 2:'🥈', 3:'🥉' };
